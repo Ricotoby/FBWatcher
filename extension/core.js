@@ -51,7 +51,10 @@
 
   // Every meaningful query word must be in the title. Longer words also match when joined or
   // split differently ("mac book" / "macbook", "gtx1080" / "gtx 1080").
+  // "couch or sofa" accepts either.
   function matchesQuery(title, query) {
+    const options = String(query).split(/\s+or\s+/i);
+    if (options.length > 1) return options.some(q => matchesQuery(title, q));
     const joined = norm(title).replace(/ /g, '');
     return norm(query).split(' ').filter(w => w && !STOP.has(w)).every(w =>
       hasPhrase(title, w) ||
@@ -62,16 +65,21 @@
   const splitWords = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
   const amount = v => (v === '' || v == null || isNaN(v) ? null : Number(v));
 
-  // Why a listing is hidden, or null if it should show.
+  // Why a listing is hidden, or null if it should show. SOFT reasons are guesses about junk, which
+  // the "Show" link (f.raw) turns off; the others are things the person asked for.
+  const SOFT = ['offTopic', 'bait', 'outside'];
   function hiddenReason(it, f, ctx) {
     if (ctx.hidden[it.id]) return 'dismissed';
-    if (f.strict && ctx.query && !matchesQuery(it.title, ctx.query)) return 'offTopic';
     if (splitWords(f.exclude).some(w => hasPhrase(it.title, w))) return 'excluded';
     const min = amount(f.min), max = amount(f.max);
     if (it.price !== null && ((min !== null && it.price < min) || (max !== null && it.price > max))) return 'price';
-    if (f.noBait && it.price !== null && isBait(it.price)) return 'bait';
-    if (f.nearOnly && it.outside) return 'outside';
-    if (f.newOnly && ctx.seen[it.id]) return 'seen';
+    const within = amount(f.within), known = within !== null && it.dist != null;
+    if (known && it.dist > within) return 'far';
+    if (f.unseen && ctx.seen[it.id]) return 'seen';
+    if (f.raw) return null;
+    if (!known && it.outside) return 'outside';
+    if (ctx.query && !matchesQuery(it.title, ctx.query)) return 'offTopic';
+    if (it.price !== null && isBait(it.price)) return 'bait';
     return null;
   }
 
@@ -87,14 +95,18 @@
     for (const it of items) {
       const r = hiddenReason(it, f, ctx);
       if (r) { reasons[r] = (reasons[r] || 0) + 1; continue; }
-      const key = f.dedupe ? `${norm(it.title)}|${it.price}` : it.id;
-      if (groups.has(key)) groups.get(key).copies++;
-      else groups.set(key, { ...it, copies: 1 });
+      // Same title and price is a repost, unless the title is too generic to tell ("Desk").
+      const title = norm(it.title), same = !f.raw && title.split(' ').length >= 3;
+      const key = same ? `${title}|${it.price}` : it.id, kept = groups.get(key);
+      const copies = (kept?.copies || 0) + 1;
+      const nearer = kept && (it.dist ?? Infinity) < (kept.dist ?? Infinity);
+      groups.set(key, { ...(kept && !nearer ? kept : it), copies });
     }
     const list = [...groups.values()];
     const last = (v, bad) => (v === null ? bad : v);
     if (f.sort === 'low') list.sort((a, b) => last(a.price, Infinity) - last(b.price, Infinity));
     if (f.sort === 'high') list.sort((a, b) => last(b.price, -1) - last(a.price, -1));
+    if (f.sort === 'near') list.sort((a, b) => (a.dist ?? Infinity) - (b.dist ?? Infinity));
     const drop = i => (i.was ? 1 - i.price / i.was : 0);
     if (f.sort === 'drop') list.sort((a, b) => drop(b) - drop(a));
     return { list, reasons, typical: ctx.query && list.length >= 8 ? median(list) : null };
@@ -109,12 +121,13 @@
       query: q.get('query') || '', place,
       min: q.get('minPrice') || '', max: q.get('maxPrice') || '',
       days: q.get('daysSinceListed') || '', condition: q.get('itemCondition') || '',
-      delivery: q.get('deliveryMethod') || '', order: q.get('sortBy') || ''
+      delivery: q.get('deliveryMethod') || '', order: q.get('sortBy') || '',
+      radius: q.get('radius') || '', lat: q.get('latitude') || '', lng: q.get('longitude') || ''
     };
   }
   function buildUrl(s, origin = 'https://www.facebook.com') {
     const u = new URL(`/marketplace/${s.place ? s.place + '/' : ''}search/`, origin);
-    const map = { query: 'query', min: 'minPrice', max: 'maxPrice', days: 'daysSinceListed', condition: 'itemCondition', delivery: 'deliveryMethod', order: 'sortBy' };
+    const map = { query: 'query', min: 'minPrice', max: 'maxPrice', days: 'daysSinceListed', condition: 'itemCondition', delivery: 'deliveryMethod', order: 'sortBy', radius: 'radius', lat: 'latitude', lng: 'longitude' };
     for (const k in map) if (s[k]) u.searchParams.set(map[k], s[k]);
     u.searchParams.set('exact', 'false');
     return u.href;
@@ -123,6 +136,6 @@
   const isBrowsePage = path => /^\/marketplace\/?$/.test(path) ||
     (/^\/marketplace\//.test(path) && !/^\/marketplace\/(you|item|create|inbox|selling|buying|notifications|profile|groups)(\/|$)/.test(path));
 
-  root.BM = { norm, parsePrice, parseCard, hasPhrase, matchesQuery, isBait, hiddenReason, median, apply, readUrl, buildUrl, isBrowsePage, splitWords };
+  root.BM = { SOFT, norm, parsePrice, parseCard, hasPhrase, matchesQuery, isBait, hiddenReason, median, apply, readUrl, buildUrl, isBrowsePage, splitWords };
   if (typeof module !== 'undefined') module.exports = root.BM;
 })(globalThis);
