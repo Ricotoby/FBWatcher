@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Better Marketplace",
+  "version": "1.0.0",
+  "description": "A Facebook Marketplace search that respects what you typed. Runs entirely in your browser.",
+  "permissions": ["storage"],
+  "action": { "default_title": "Open Better Marketplace" },
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{
+    "matches": ["https://www.facebook.com/marketplace/*", "https://web.facebook.com/marketplace/*"],
+    "js": ["core.js", "styles.js", "app.js"],
+    "run_at": "document_idle"
+  }]
+}
